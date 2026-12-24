@@ -76,8 +76,6 @@ public final class RepoManager {
       throw REPO_NOTFOUND_X.get(info, source).cause(ex);
     }
 
-    // release cached class loaders, which keep the jar files of the repository open
-    ClassLoaderCache.invalidate(repo());
     try {
       if(io.hasSuffix(IO.XQSUFFIXES)) return installXQ(content, source);
       final byte[] desc = new RepoArchive(content).entry(WEBDESCRIPTOR);
@@ -89,6 +87,8 @@ public final class RepoManager {
       return io.hasSuffix(IO.JARSUFFIX) ? installJAR(content, source) : installXAR(content);
     } catch(final IOException ex) {
       throw REPO_PARSE_X_X.get(info, io.name(), ex);
+    } finally {
+      release();
     }
   }
 
@@ -125,12 +125,33 @@ public final class RepoManager {
   }
 
   /**
+   * Closes the cached queries and class loaders.
+   */
+  private void release() {
+    // queries parsed while files were changed may have been cached
+    context.queryCache.clear();
+    context.repo.close();
+  }
+
+  /**
    * Removes a package from the repository.
    * @param name name or ID of the package
    * @throws QueryException query exception
    */
   public void delete(final String name) throws QueryException {
-    ClassLoaderCache.invalidate(repo());
+    try {
+      deletePkg(name);
+    } finally {
+      release();
+    }
+  }
+
+  /**
+   * Removes the files of a package from the repository.
+   * @param name name or ID of the package
+   * @throws QueryException query exception
+   */
+  private void deletePkg(final String name) throws QueryException {
     // find registered packages to be deleted
     boolean deleted = false;
     final EXPathRepo repo = context.repo;
@@ -456,7 +477,7 @@ public final class RepoManager {
    */
   private static boolean write(final IOFile target, final byte[] content) throws IOException {
     final boolean exists = target.exists();
-    target.write(content);
+    target.writeAtomic(content);
     return exists;
   }
 
@@ -479,7 +500,7 @@ public final class RepoManager {
           // extract XQM file
           trg = new IOFile(repo, name);
         }
-        if(trg != null) trg.write(jarFile.getInputStream(entry));
+        if(trg != null) trg.writeAtomic(jarFile.getInputStream(entry).readAllBytes());
       }
     }
   }

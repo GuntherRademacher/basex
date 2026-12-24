@@ -25,6 +25,9 @@ import org.basex.util.hash.*;
  * @author Leo Woerteler
  */
 public final class Let extends ForLet {
+  /** Indicates if the clause must be preserved in a template and optimized by each query. */
+  boolean deferred;
+
   /**
    * Constructor.
    * @param var variable
@@ -96,7 +99,10 @@ public final class Let extends ForLet {
   public Let optimize(final CompileContext cc) throws QueryException {
     // skip redundant type check: let $x as xs:int := (E coerce as xs:int) → let $x as xs:int := E
     // coercion depends on the arithmetic mode of the static context
-    if(!scoring && expr instanceof final TypeCheck tc &&
+    // templates: the check is preserved, as its position is reported by errors
+    // empty-sequence(): the check is preserved, as the declared type does not atomize the value
+    if(!scoring && !cc.qc.generic && expr instanceof final TypeCheck tc &&
+        (var.declType == null || !var.declType.zero()) &&
         tc.sc().numericType() == sc().numericType() &&
         (var.declType != null && var.declType.instanceOf(expr.seqType()) ||
         var.adoptCheck(expr.seqType()))) {
@@ -104,7 +110,7 @@ public final class Let extends ForLet {
       expr = tc.expr;
     }
     // coerce at compile time
-    if(expr instanceof final Value value && cc.evaluable(var.declType)) {
+    if(expr instanceof final Value value && cc.evaluable(value, var.declType)) {
       expr = var.checkType(value, cc.qc, cc);
     } else if(!scoring && var.declType != null &&
         !expr.seqType().instanceOf(var.declType)) {
@@ -121,12 +127,17 @@ public final class Let extends ForLet {
       var.expr(expr);
     }
     var.refineType(seqType(), size(), cc);
+    // values and closures only raise errors if they need to be coerced
+    deferred = cc.qc.generic && (expr instanceof Value || expr instanceof Closure ?
+      var.declType != null && !expr.seqType().instanceOf(var.declType) : !expr.hasFreeVars());
     return this;
   }
 
   @Override
   public Let copy(final CompileContext cc, final IntObjectMap<Var> vm) {
-    return copyType(new Let(cc.copy(var, vm), expr.copy(cc, vm), scoring));
+    final Let let = copyType(new Let(cc.copy(var, vm), expr.copy(cc, vm), scoring));
+    let.deferred = deferred && cc.qc.generic;
+    return let;
   }
 
   @Override
@@ -136,7 +147,21 @@ public final class Let extends ForLet {
 
   @Override
   Expr inlineExpr(final CompileContext cc) throws QueryException {
-    return scoring ? null : var.checked(expr, cc);
+    return scoring || deferred ? null : var.checked(expr, cc);
+  }
+
+  @Override
+  boolean discardable() {
+    // preserve required cardinality checks
+    final SeqType dt = var.declType, st = expr.seqType();
+    return (scoring || dt == null || st.occ.multiply(st.coercedOcc(dt.type)).instanceOf(dt.occ)) &&
+        super.discardable();
+  }
+
+  @Override
+  public boolean has(final Flag... flags) {
+    // report preserved clauses as nondeterministic to prevent them from being discarded or moved
+    return deferred && Flag.NDT.oneOf(flags) || super.has(flags);
   }
 
   @Override

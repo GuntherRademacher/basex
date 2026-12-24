@@ -7,7 +7,6 @@ import javax.xml.catalog.*;
 import javax.xml.transform.*;
 import javax.xml.transform.sax.*;
 
-import org.basex.core.*;
 import org.basex.core.users.*;
 import org.basex.io.*;
 import org.basex.query.func.*;
@@ -41,10 +40,6 @@ public final class StaticContext {
   public final NSContext ns = new NSContext();
   /** Full-text options of the prolog (can be {@code null}). */
   private FTOpt ftOpt;
-  /** Look up documents in databases. */
-  public final boolean withdb;
-  /** Favor the opened database when looking up documents. */
-  public final boolean defaultdb;
   /** Maximum permission of the code. */
   public final Perm maxPerm;
 
@@ -81,7 +76,7 @@ public final class StaticContext {
   public boolean decimal;
 
   /** Static type of context value. */
-  public SeqType contextType;
+  public SeqType ctxType;
   /** Custom URI resolver (can be {@code null}). */
   private UriResolver resolver;
   /** Sets an XML catalog URI resolver. */
@@ -100,13 +95,10 @@ public final class StaticContext {
    * @param qc query context
    */
   public StaticContext(final QueryContext qc) {
-    final MainOptions mopts = qc.options();
-    withdb = mopts.get(MainOptions.WITHDB);
-    defaultdb = mopts.get(MainOptions.DEFAULTDB);
     maxPerm = qc.maxPerm;
     publics = qc.modules.publicTypes();
     resolver = qc.modules.resolver;
-    uriResolver = mopts.resolver().uriResolver();
+    uriResolver = qc.options().resolver().uriResolver();
   }
 
   /**
@@ -131,6 +123,14 @@ public final class StaticContext {
   }
 
   /**
+   * Indicates if namespaces or decimal formats have been declared.
+   * @return result of check
+   */
+  boolean hasDecls() {
+    return ns.list.size() != 0 || elemNS != null || elemNsAny || !decFormats.isEmpty();
+  }
+
+  /**
    * Returns the preferred numeric type.
    * @return {@link BasicType#DECIMAL} or {@link BasicType#DOUBLE}
    */
@@ -151,6 +151,15 @@ public final class StaticContext {
    * @param uri URI to be set: an empty URI will be ignored, {@code null} invalidates the URI
    */
   public void baseURI(final String uri) {
+    baseURI(uri, false);
+  }
+
+  /**
+   * Sets the static base URI.
+   * @param uri URI to be set: an empty URI will be ignored, {@code null} invalidates the URI
+   * @param resolved URI has already been resolved, and must not be passed on to the XML catalog
+   */
+  public void baseURI(final String uri, final boolean resolved) {
     String string = "";
     if(uri != null) {
       // ignore empty URIs
@@ -163,7 +172,7 @@ public final class StaticContext {
       }
       // adopt original URIs that do not adhere to a known IO schema
       final IO io = IO.get(uri);
-      string = io instanceof IOContent ? uri : resolveDefault(uri).url();
+      string = io instanceof IOContent ? uri : (resolved ? io : resolveDefault(uri)).url();
       // #1062: check if specified URI points to a directory. if yes, add trailing slash
       if(!Strings.endsWith(string, '/') &&
         (Strings.endsWith(uri, '.') || Strings.endsWith(uri, '/'))) string += '/';

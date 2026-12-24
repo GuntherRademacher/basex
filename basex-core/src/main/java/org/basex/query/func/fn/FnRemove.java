@@ -127,9 +127,6 @@ public final class FnRemove extends StandardFunc {
 
   @Override
   protected Expr opt(final CompileContext cc) throws QueryException {
-    // ignore standard limitation for large values to speed up evaluation of result
-    if(values(false, cc)) return value(cc.qc);
-
     final Expr input = arg(0), pos = arg(1);
     final SeqType st = input.seqType();
     if(st.zero()) return input;
@@ -142,7 +139,7 @@ public final class FnRemove extends StandardFunc {
     if(diff > 0) return input;
 
     long sz = -1;
-    if(pos instanceof Item) {
+    if(pos instanceof Item && !pos.seqType().mayBeWrapped()) {
       // position is static...
       final long p = toLong(pos, cc.qc);
       // remove($seq, 0) → $seq

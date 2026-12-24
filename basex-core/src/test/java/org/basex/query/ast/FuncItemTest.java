@@ -740,6 +740,72 @@ public final class FuncItemTest extends SandboxTest {
     check(f + "for-each((1, 'a'), fn($x) { f($x) })", "true\nfalse", exists(Instance.class));
   }
 
+  /** Parameter types are not checked if values match, but their static types do not. */
+  @Test public void refineValues() {
+    final String as = "StaticFunc/Var[@name = '$x']/@as";
+    final String map = recursive("map(xs:string, xs:integer)?", "map:put($x, string($n), $n)");
+    check(map + "map:size(f({}, <_>2</_>))", 2, empty(as));
+    check(map + "map:size(f({}, <_>2</_>)), f((), <_>0</_>)", 2, empty(as));
+    error(map + "f({}, 0), f({ 'a': 'x' }, 0)", INVTYPE_X);
+
+    check(recursive("array(xs:integer)", "array:append($x, $n)")
+        + "array:size(f([], <_>2</_>))", 2, empty(as));
+    check(recursive("array((xs:integer | xs:string))", "$x")
+        + "array:size(f([ 1, 'a' ], <_>2</_>))", 2, empty(as));
+
+    // empty maps are no instances of records with mandatory fields
+    error("declare %basex:inline(0) function f($x as record(a as xs:integer)) { $x?a }; f({})",
+        INVTYPE_X);
+    // the type of parameters without declared type is still refined
+    check("declare %basex:inline(0) function f($x) { $x instance of map(*) }; f({})",
+        true, empty(Instance.class));
+  }
+
+  /** Parameter types are not checked if the arguments were coerced by the function call. */
+  @Test public void refineCoerced() {
+    final String as = "StaticFunc/Var[@name = '$x']/@as";
+    final String param = "$x as map(xs:string, xs:integer)";
+    final String prolog = "declare variable $m as map(xs:string, xs:integer) external := "
+        + "{ 'a': 1 };"
+        + "declare variable $i := <_>1</_> ! xs:integer(.);"
+        + "declare %basex:inline(0) function ";
+    final String func = prolog + "f(" + param + ") { map:size($x) }; ";
+    check(func + "f(if(random:integer($i) = 0) then {} else $m)", 0, empty(as));
+    check(func + "f(switch(random:integer($i)) { case 0 return {} default return $m })", 0,
+        empty(as));
+    check(func + "f($m[random:integer($i) = 1] otherwise {})", 0, empty(as));
+    error(func + "f(if(random:integer($i) = 0) then { 'a': 'x' } else $m)", INVTYPE_X);
+
+    // default values are not coerced by the function call
+    check(prolog + "f(" + param + " := if(random:integer($i) = 0) then {} else $m) "
+        + "{ map:size($x) }; f(), f({})", "0\n0", exists(as));
+    error(prolog + "f(" + param + " := if(random:integer($i) = 0) then { 'a': 'x' } else $m) "
+        + "{ map:size($x) }; f(), f({})", INVTYPE_X);
+    error(prolog + "f(" + param + " := { 'a': 'x' }) { map:size($x) }; f(), f({})", INVTYPE_X);
+  }
+
+  /** Values that match a choice item type do not widen the type of a map or an array. */
+  @Test public void choiceItemTypes() {
+    final String type = "(xs:integer | xs:string)";
+    check(recursive("array(" + type + ")", "array:append($x, $n)")
+        + "array:size(f([ 'a', 1 ], <_>2</_>))", 4, empty(TypeCheck.class));
+    check(recursive("map(xs:string, " + type + ")", "map:put($x, string($n), $n)")
+        + "map:size(f({ 'a': 'a', 'b': 1 }, <_>2</_>))", 4, empty(TypeCheck.class));
+    check("declare %basex:inline(0) function f($a as xs:integer, $b as " + type + ") as " + type
+        + "* { $a, $b }; f(<_>1</_>, 'a')", "1\na", empty(TypeCheck.class));
+  }
+
+  /**
+   * Returns the declaration of a function that recursively updates its first argument.
+   * @param type type of the first parameter
+   * @param update updated first argument
+   * @return function declaration
+   */
+  private static String recursive(final String type, final String update) {
+    return "declare %basex:inline(0) function f($x as " + type + ", $n as xs:integer) "
+        + "{ if($n = 0) then $x else f(" + update + ", $n - 1) }; ";
+  }
+
   /** Refined function items are not wrapped if no parameter type is narrowed. */
   @Test public void refineWithoutWrapper() {
     check("declare option db:inlinelimit '10';"
@@ -821,9 +887,11 @@ public final class FuncItemTest extends SandboxTest {
     for(final String query : queries) {
       String first = null;
       for(int r = 0; r < 100; r++) {
-        try(QueryProcessor qp = new QueryProcessor(query, context)) {
-          qp.optimize();
-          final String plan = qp.toXml().serialize().toString();
+        // each run compiles the query anew, without cached code
+        try(QueryContext qc = new QueryContext(context)) {
+          qc.parseMain(query, null, null);
+          qc.optimize();
+          final String plan = qc.toXml(false).serialize().toString();
           if(first == null) first = plan;
           else assertEquals(first, plan, "Run " + r + ": " + query);
         }
@@ -860,6 +928,22 @@ public final class FuncItemTest extends SandboxTest {
     // narrower parameter types: check is kept
     check(loop + "fn($x as xs:integer) { $x + $y } coerce as fn(xs:decimal) as item()*", null,
         exists(TypeCheck.class));
+  }
+
+  /** Coerced functions: errors are raised when the function is called. */
+  @Test public void coercedLazyError() {
+    for(final String query : new String[] {
+      "let $f as fn(xs:integer) as xs:string := count#1",
+      "let $f as fn(xs:integer) as item()* := fn($i) as empty-sequence() { $i }",
+      "let $f as fn(empty-sequence()) as item()* := fn($i as xs:integer) { $i }",
+      "let $f as fn(empty-sequence()) as item()* := exactly-one#1"
+    }) {
+      final String arg = query.contains("$f as fn(xs:integer)") ? "1" : "()";
+      query(query + " return function-arity($f)", 1);
+      query(query + " return try { $f(" + arg + ") } catch * { 'error' }", "error");
+    }
+    error("let $f as fn(xs:integer) as xs:string := count#1 return $f(1)", INVTYPE_X);
+    query("let $f as array(fn(xs:integer) as xs:string) := [ count#1 ] return array:size($f)", 1);
   }
 
   /** Function references with captured focus: inlined context expressions. */

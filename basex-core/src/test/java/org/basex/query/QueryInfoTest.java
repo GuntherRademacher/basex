@@ -6,9 +6,11 @@ import static org.junit.jupiter.api.Assertions.*;
 import java.util.*;
 
 import org.basex.*;
+import org.basex.api.client.*;
 import org.basex.core.*;
 import org.basex.core.cmd.*;
 import org.basex.core.cmd.Set;
+import org.basex.io.out.*;
 import org.basex.query.QueryInfo.*;
 import org.basex.util.*;
 import org.junit.jupiter.api.*;
@@ -55,6 +57,30 @@ public final class QueryInfoTest extends SandboxTest {
     assertEquals("total", map.get("timing").entries().getLast().key());
     assertEquals("parsing", map.firstEntry().getValue().entries().getFirst().key());
     assertNull(query.message());
+  }
+
+  /**
+   * Printed bytes of queries that share an output stream.
+   * @throws Exception exception
+   */
+  @Test public void bytes() throws Exception {
+    final ArrayOutput out = new ArrayOutput();
+    for(int r = 0; r < 3; r++) {
+      final XQuery query = new XQuery("1");
+      query.execute(context, out);
+      assertTrue(query.sections().sections().get("result").entries().contains(
+          new Entry("bytes", "1 B")));
+      assertTrue(query.info().contains("Bytes: 1 B"), query.info());
+    }
+    try(LocalSession session = new LocalSession(context, out)) {
+      for(int r = 0; r < 3; r++) {
+        try(LocalQuery query = session.query("1")) {
+          query.execute();
+          assertTrue(query.info().contains("Bytes: 1 B"), query.info());
+        }
+      }
+    }
+    assertEquals("111111", out.toString());
   }
 
   /** Sections and message of a failing query. */
@@ -105,6 +131,35 @@ public final class QueryInfoTest extends SandboxTest {
     assertTrue(info.contains("db:get-pre"), info);
   }
 
+  /** Subsequences of database nodes are output after the database was closed. */
+  @Test public void closedDatabase() {
+    final String docs = createDocs();
+    for(final String input : new String[] { docs, "replicate(" + docs + ", 2)" }) {
+      final XQuery query = new XQuery("count(subsequence(" + input + ", 2, 5)/x)");
+      assertEquals("5", execute(query));
+      final String optimized = value(query.sections().sections(), "optimized-query");
+      assertTrue(optimized.contains("db:get-pre"), optimized);
+    }
+  }
+
+  /**
+   * Query plans with database nodes are created after the database was closed.
+   * @throws Exception exception
+   */
+  @Test public void closedDatabasePlan() throws Exception {
+    final String docs = createDocs();
+    for(final String input : new String[] { docs, "subsequence(" + docs + ", 2, 5)",
+        "subsequence(replicate(" + docs + ", 2), 2, 5)" }) {
+      try(QueryProcessor qp = new QueryProcessor(input + "[random:integer(9) >= 0]", context)) {
+        qp.optimize();
+        qp.close();
+        final String plan = qp.toXml().serialize().toString();
+        assertTrue(plan.contains("<DBNode pre=\"2\" type=\"document-node()\" size=\"1\" " +
+            "database=\"" + NAME + "\"/>"), plan);
+      }
+    }
+  }
+
   /** Adding predicates to a path does not change the original path. */
   @Test public void pathPredicates() {
     final XQuery query = new XQuery("count(<a><b/></a>/b -> .[c])");
@@ -115,8 +170,30 @@ public final class QueryInfoTest extends SandboxTest {
     assertFalse(info.contains("/b[c]"), info);
   }
 
+  /** Compile messages of cached queries are available if they are requested. */
+  @Test public void cachedMessages() {
+    try {
+      for(final boolean info : new boolean[] { false, true, false }) {
+        set(MainOptions.QUERYINFO, info);
+        XQuery xq = null;
+        // the third run is based on cached code
+        for(int r = 0; r < 3; r++) {
+          xq = new XQuery("1 + 2");
+          execute(xq);
+          for(final String key : new String[] { "compilation", "optimized-query", "query" }) {
+            assertEquals(info, xq.sections().sections().containsKey(key), key);
+          }
+        }
+        checkCached(xq, true);
+      }
+    } finally {
+      set(MainOptions.QUERYINFO, true);
+    }
+  }
+
   /** Messages for flattened and internal expressions. */
   @Test public void internalExprs() {
+    assumeUncached();
     final XQuery query = new XQuery("declare variable $n external := <a><b/><c/></a>; "
         + "declare variable $i external := random:integer(9); "
         + "declare variable $b external := random:integer(2) = 1; "
@@ -166,6 +243,32 @@ public final class QueryInfoTest extends SandboxTest {
     } finally {
       set(MainOptions.XMLPLAN, false);
     }
+  }
+
+  /** Templates are compiled with the current options. */
+  @Test public void cachedPlans() {
+    final String query = "declare function local:f($i) { $i + 1 }; local:f(random:integer(1))";
+    try {
+      set(MainOptions.XMLPLAN, "optimized");
+      for(int r = 0; r < 3; r++) {
+        inline(false);
+        assertTrue(plan(query).contains("<StaticFuncCall"));
+        inline(true);
+        assertFalse(plan(query).contains("<StaticFuncCall"));
+      }
+    } finally {
+      set(MainOptions.XMLPLAN, false);
+    }
+  }
+
+  /**
+   * Creates a database with ten documents that is not opened.
+   * @return query that returns the documents
+   */
+  private static String createDocs() {
+    execute(new Close());
+    query("db:create('" + NAME + "', (1 to 10) ! <x/>, (1 to 10) ! (. || '.xml'))");
+    return "db:get('" + NAME + "')";
   }
 
   /**

@@ -41,6 +41,7 @@ public final class MapEntry extends MapFn {
 
   @Override
   public long structSize() {
-    return 1;
+    // unknown if the key may be invalid
+    return arg(0).atomSize() == 1 ? 1 : -1;
   }
 }

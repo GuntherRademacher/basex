@@ -542,6 +542,21 @@ public final class FnModuleTest extends SandboxTest {
   }
 
   /** Test method. */
+  @Test public void buildUri() {
+    final Function func = BUILD_URI;
+    query(func.args(" { 'scheme': 'http', 'host': 'a.b', 'port': 81, 'path': '/c' }"),
+        "http://a.b:81/c");
+    query(func.args(" { 'scheme': <_>http</_>, 'host': 'a.b' }"), "http://a.b");
+    query(func.args(" { 'scheme': 'http', 'host': 'a.b', 'query-parameters': { 'q': '1' } }"),
+        "http://a.b?q=1");
+    query(func.args(" jtree({ 'scheme': 'http', 'host': 'a.b' })"), "http://a.b");
+    query(func.args(" parse-uri('http://a.b/c?d=e#f')"), "http://a.b/c?d=e#f");
+    // coercion to record type
+    error(func.args(" { 'scheme': 'http', 'host': 'a.b', 'unknown': 1 }"), INVTYPE_X);
+    error(func.args(" { 'scheme': 'http', 'host': 'a.b', 'port': 'x' }"), INVTYPE_X);
+  }
+
+  /** Test method. */
   @Test public void charr() {
     final Function func = CHAR;
 
@@ -1536,8 +1551,8 @@ public final class FnModuleTest extends SandboxTest {
     // swap distinct-values and sort
     check(func.args(" sort((<a>A</a>, <b>A</b>)[data()])"),
         "A", exists(SORT.className() + "/" + DISTINCT_VALUES.className()));
-    check(func.args(" sort((string(<_>X</_>), 1), (), string#1)"),
-        "1\nX", empty(DISTINCT_VALUES));
+    // no swap: equal values may have different sort keys
+    check(func.args(" sort((string(<_>X</_>), 1), (), string#1)"), "1\nX", root(func));
     // swapping distinct-values and sort must preserve the collation
     check(func.args(" sort((<a>A</a>, <b>a</b>)[data()])",
         "http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive"), "A",
@@ -4177,6 +4192,7 @@ return
     query(func.args("&#x1C80;", "\\p{IsCyrillicExtended-C}"), true);
     query(func.args("&#x10D40;", "\\p{IsGaray}"), true);
     query(func.args("&#x10D40;", "[\\P{IsGaray}]"), false);
+    query(func.args("&#xF0000;", "\\P{IsHighPrivateUseSurrogates}"), true);
     error(func.args("a", "\\p{IsBadBlockName}"), REGINVALID_X);
     error(func.args("a", "[\\p{IsAlphabetic}]"), REGINVALID_X);
     error(func.args("a", "[a-z-[\\P{IsAlphabetic}]]"), REGINVALID_X);
@@ -5527,6 +5543,13 @@ return
     check(HEAD.args(func.args(input, " (" + first + ", 3)")), 4, exists(func));
     query(func.args(" (1 to 6) ! (. * " + _RANDOM_INTEGER.args(1) + " + .)",
         " (" + first + " + 1, 4, 4, -1, 9)"), "1\n3\n5\n6");
+    // positions in arrays
+    query(func.args(7, " [ () ]"), 7);
+    query(func.args(" (7, 8, 9)", " [ (1, 2) ]"), 9);
+
+    // large input: no pre-evaluation
+    check(func.args(" 1 to 300000", 5) + "[. = 6]", 6, exists(func));
+    check(COUNT.args(func.args(" 1 to 300000", 5)), 299999, root(Itr.class));
 
     // duplicate positions: remove((1, 2, 3), replicate(1, 3)) → remove((1, 2, 3), 1)
     check(func.args(" (1, 2, 3)", REPLICATE.args(" random:integer(1) + 1", 3)), "2\n3",
@@ -8129,6 +8152,7 @@ return
     query(func.args(1), "");
     query(func.args("1, 2"), "");
     query(func.args("1, 2", true), "");
+    query(func.args(1, " ()"), "");
     check(func.args(" (1 to 10_000_000_000_000) ! string()", true), "", empty());
 
     error(func.args(" 1 + <a/>"), FUNCCAST_X_X);
@@ -8224,6 +8248,9 @@ return
     // numbers: only XML whitespace is trimmed
     query(func.args(" <fn:number>&#x9;1&#xa;</fn:number>"), 1);
     error(func.args(" <fn:number>{ char(11) }1</fn:number>"), INVALID_JSON_X);
+    query(func.args(" <fn:number>-.5</fn:number>"), "-0.5");
+    error(func.args(" <fn:number>.</fn:number>"), INVALID_JSON_X);
+    error(func.args(" <fn:number>+-1</fn:number>"), INVALID_JSON_X);
   }
 
   /** Test method. */

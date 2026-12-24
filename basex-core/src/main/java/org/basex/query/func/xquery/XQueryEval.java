@@ -69,7 +69,7 @@ public class XQueryEval extends StandardFunc {
 
     // parse options
     final XQueryOptions options = toOptions(qc);
-    final User user = qc.user;
+    final User user = qc.user();
 
     // a supplied permission also limits the code, including returned function items
     final Perm limit = options.get(XQueryOptions.PERMISSION);
@@ -82,7 +82,7 @@ public class XQueryEval extends StandardFunc {
 
     ScheduledFuture<?> to = null;
     try(QueryContext qctx = new QueryContext(qc)) {
-      qctx.user = new User(user, perm);
+      qctx.user(new User(user, perm));
       qctx.maxPerm = perm(qc).min(limit != null ? limit : Perm.ADMIN);
 
       // limit memory consumption
@@ -105,12 +105,12 @@ public class XQueryEval extends StandardFunc {
           for(final Entry<String, Value> binding : bindings.entrySet()) {
             qctx.bind(binding.getKey(), binding.getValue(), null, sctx);
           }
-          qctx.parseMain(string(query.read()), null, sctx);
+          qctx.parseCached(string(query.read()), sctx);
         }
 
         if(updating != qctx.updating) {
           if(!updating) throw XQUERY_NOUPDATES.get(info);
-          if(!qctx.main.expr.vacuous()) throw XQUERY_UPDATEEXPECTED.get(info);
+          if(!qctx.code.vacuous) throw XQUERY_UPDATEEXPECTED.get(info);
         }
 
         final Iter iter = qctx.iter();
@@ -136,6 +136,8 @@ public class XQueryEval extends StandardFunc {
           error == BASEX_OVERFLOW ? XQUERY_UNEXPECTED_X : null);
         // pass on error info of the module which caused the error
         final InputInfo ii = ex.info();
+        // errors of a function may originate from variables of the calling query
+        if(function == null) qe.nested();
         throw qe.info(pass ? ii != null ? ii : new InputInfo(query.path(), 1, 1) : info);
       } catch(final StackOverflowError ex) {
         throw XQUERY_UNEXPECTED_X.get(info, ex);

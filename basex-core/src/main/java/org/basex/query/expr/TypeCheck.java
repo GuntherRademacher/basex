@@ -56,7 +56,7 @@ public final class TypeCheck extends Single {
     final Type type = st.type;
     final boolean atomic = type.instanceOf(BasicType.ANY_ATOMIC_TYPE);
 
-    if(atomic) {
+    if(atomic && !(expr instanceof Value && cc.largeResult(expr))) {
       // data(E) coerce as xs:int → E coerce as xs:int
       expr = expr.simplifyFor(Simplify.DATA, cc);
     }
@@ -113,8 +113,9 @@ public final class TypeCheck extends Single {
     exprType.assign(st, nocc == Occ.ZERO && !et.zero() ? st.occ : nocc, size).data(dataExpr);
 
     // remove redundant type check
-    if(expr instanceof final TypeCheck tc && st.instanceOf(et)) {
+    if(expr instanceof final TypeCheck tc && st.instanceOf(et) && !st.zero()) {
       // (E coerce as xs:integer) coerce as xs:int → E coerce as xs:int
+      // empty-sequence() must be preserved, as it does not atomize its input
       return cc.replaceWith(this, new TypeCheck(info, tc.expr, st, name).optimize(cc));
     }
 
@@ -125,9 +126,13 @@ public final class TypeCheck extends Single {
       return expr;
     }
 
+    // raise static error if a closure can never be coerced:
+    //   fn() { 1 } coerce as xs:integer
+    if(expr instanceof final Closure cl) checkClosure(cl);
+
     // pre-evaluate; embedded function items are coerced with the compilation context
-    if(cc.values(true, expr) && cc.evaluable(st)) {
-      return cc.replaceWith(this, st.coerce((Value) expr, cc.qc, info, name, cc));
+    if(expr instanceof final Value value && cc.evaluable(value, st)) {
+      return cc.replaceWith(this, st.coerce(value, cc.qc, info, name, cc));
     }
 
     // push type check inside expression
@@ -138,6 +143,25 @@ public final class TypeCheck extends Single {
     }
 
     return this;
+  }
+
+  /**
+   * Raises an error if the specified closure can never be coerced to the target type.
+   * @param cl closure
+   * @throws QueryException query exception
+   */
+  private void checkClosure(final Closure cl) throws QueryException {
+    final SeqType st = seqType();
+    final Type type = st.type.deref();
+    if(type.instanceOf(BasicType.ANY_ATOMIC_TYPE)) throw atomizeError(cl, name, info);
+    if(type instanceof final FuncType ft) {
+      final int arity = cl.arity();
+      if(ft.argTypes != null && ft.argTypes.length < arity) {
+        throw arityError(cl, arity, ft.argTypes.length, true, cl.info());
+      }
+    } else if(!(type instanceof ChoiceItemType)) {
+      throw typeError(cl, st, name, info);
+    }
   }
 
   @Override

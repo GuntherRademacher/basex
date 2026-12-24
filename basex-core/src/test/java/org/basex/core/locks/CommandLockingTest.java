@@ -128,6 +128,53 @@ public final class CommandLockingTest extends SandboxTest {
 
     ckDBs(new XQuery(DOC.args(NAME)), false, NAME_LIST);
     ckDBs(new XQuery(DOC.args("http://abc.de/")), false, NONE);
+    // default value of an inlined function call
+    ckDBs(new XQuery("declare %basex:inline function f($a := " + DOC.args(NAME) + ") { $a };"
+        + "f()"), false, NAME_LIST);
+    // the third run is based on cached code
+    for(int r = 0; r < 3; r++) {
+      // non-constant default values in functions of cached queries
+      ckDBs(new XQuery("declare variable $db external; "
+          + "declare %basex:inline(0) function h($a := " + _DB_GET.args(" $db") + ") { $a };"
+          + "declare %basex:inline(0) function f() { h() }; f()").bind("db", NAME), false,
+          NAME_LIST);
+      // closures in functions of cached queries
+      ckDBs(new XQuery("declare %basex:inline(0) function f() { let $n := fn($s) { $s || '' } "
+          + "return " + _DB_GET.args(" $n('" + NAME + "')") + " }; f()"), false, NAME_LIST);
+      // names of users in functions of cached queries
+      ckDBs(new XQuery("declare %basex:inline(0) function f() { "
+          + _DB_GET.args(_USER_CURRENT.args()) + " }; f()"), false, new LockList().add("admin"));
+      // static values in functions of cached queries
+      ckDBs(new XQuery("declare %basex:inline(0) function f() { "
+          + _DB_GET.args(DEFAULT_LANGUAGE.args()) + " }; f()"), false, new LockList().add("en"));
+      // access to databases is enabled by a pragma
+      ckDBs(new XQuery("declare option db:withdb 'false'; (# db:withdb true #) { "
+          + DOC.args(NAME) + " }"), false, NAME_LIST);
+      ckDBs(new XQuery("declare option db:withdb 'false'; " + DOC.args(NAME)), false, NONE);
+      // code that is not evaluated by cached queries
+      ckDBs(new XQuery("declare variable $x external; declare %basex:inline(0) function f() { "
+          + "if($x) then load-xquery-module('m') else 1 }; f()").bind("x", false), false, NONE);
+      // bound variables in functions of cached queries
+      for(final Function func : new Function[] { DOC, _DB_GET }) {
+        ckDBs(new XQuery("declare variable $db external; declare %basex:inline(0) function f() { "
+            + func.args(" $db") + " }; f()").bind("db", NAME), false, NAME_LIST);
+        ckDBs(new XQuery("declare variable $db external; declare variable $n := $db || '';"
+            + "declare %basex:inline(0) function f() { " + func.args(" $n") + " };"
+            + "declare %basex:inline(0) function g() { f() }; g()").bind("db", NAME), false,
+            NAME_LIST);
+        ckDBs(new XQuery("declare variable $n := . || '';"
+            + "declare %basex:inline(0) function f() { " + func.args(" $n") + " }; f()").
+            bind("", NAME), false, NAME_LIST);
+        // indirect dependencies on bound variables (the limit prevents inlining before binding)
+        final String name = "declare option db:inlinelimit '2'; declare variable $db external; "
+            + "declare function n() { translate($db, '#', '') }; ";
+        ckDBs(new XQuery(name + "declare %basex:inline(0) function f() { " + func.args(" n()")
+            + " }; f()").bind("db", NAME), false, NAME_LIST);
+        ckDBs(new XQuery(name + "declare variable $n := n(); "
+            + "declare %basex:inline(0) function f() { " + func.args(" $n") + " }; f()").
+            bind("db", NAME), false, NAME_LIST);
+      }
+    }
     ckDBs(new XQuery(DOC_AVAILABLE.args(NAME + "/foo.xml")), false, NAME_LIST, null);
 
     ckDBs(new XQuery(ID.args(NAME)), false, CTX_LIST);
@@ -204,7 +251,7 @@ public final class CommandLockingTest extends SandboxTest {
     ckDBs(new XQuery(record + "let $r := {} return fn() as local:r { $r }()"), false,
         NAME_LIST);
     // integrity constraints
-    final String constr = "declare record local:c(a) where exists(" + DOC.args(NAME) + "); ";
+    final String constr = "declare record local:c(a) where exists(" + DOC.args(NAME) + "/*); ";
     ckDBs(new XQuery(constr + "{ 'a': 1 } cast as local:c"), false, NAME_LIST);
     ckDBs(new XQuery(constr + "local:c(1)"), false, NAME_LIST);
     ckDBs(new XQuery(constr + "local:c(1) but with { 'a': 2 }"), false, NAME_LIST);
@@ -233,6 +280,17 @@ public final class CommandLockingTest extends SandboxTest {
     // name of a database that is read cannot be resolved statically: global read lock
     ckDBs(new XQuery(_DB_PUT.args(NAME, " " + _DB_GET.args(
         " string(" + _RANDOM_INTEGER.args() + ")"), FILE)), null, NAME_LIST);
+  }
+
+  /** Tests that declared database options are considered for locking. */
+  @Test public void withdb() {
+    DUMMY_CONTEXT.options.set(MainOptions.WITHDB, false);
+    try {
+      ckDBs(new XQuery(DOC.args(NAME)), false, NONE);
+      ckDBs(new XQuery("declare option db:withdb 'true'; " + DOC.args(NAME)), false, NAME_LIST);
+    } finally {
+      DUMMY_CONTEXT.options.set(MainOptions.WITHDB, true);
+    }
   }
 
   /** Tests that thesaurus databases are only locked if the full-text expression is reachable. */
@@ -279,6 +337,35 @@ public final class CommandLockingTest extends SandboxTest {
     ckDBs(new XQuery("declare function local:a() { " + _INSPECT_FUNCTIONS.args() + ", " +
         DOC.args(NAME) + " }; local:a()"), false, NAME_LIST);
     ckDBs(new XQuery(_INSPECT_FUNCTIONS.args(FILE)), false, null);
+  }
+
+  /** Tests that the focus of global variables and default values is considered. */
+  @Test public void globalFocus() {
+    execute(new CreateDB(NAME));
+    try {
+      final String var = "declare variable $c := count(//b); ";
+      final String func = "declare %basex:inline(0) function local:f";
+      // global variables are evaluated with the global focus
+      ckDBs(new XQuery(var + func + "() { $c }; local:f()"), false, NAME_LIST);
+      ckDBs(new XQuery(var + func + "($n := $c) { $n }; local:f(), $c"), false, NAME_LIST);
+      ckDBs(new XQuery(var + "<a/> ! $c"), false, NAME_LIST);
+      ckDBs(new XQuery(var + "declare context item := <a/>; " + func + "() { $c }; local:f()"),
+          false, NONE);
+      // default values are evaluated with the focus of the caller
+      ckDBs(new XQuery(func + "($n := count(//b)) { $n }; local:f()"), false, NAME_LIST);
+      ckDBs(new XQuery(func + "($n := count(//b)) { $n }; <a/> ! local:f()"), false, NONE);
+      ckDBs(new XQuery(func + "($n := count(//b)) { $n }; local:f(1)"), false, NONE);
+      // function references capture the focus
+      ckDBs(new XQuery("let $f := root#0 return $f()"), false, NAME_LIST);
+      ckDBs(new XQuery(func + "($n := count(//b)) { $n }; local:f#0()"), false, NAME_LIST);
+      ckDBs(new XQuery(_JOB_EVAL.args(" root#0")), false, NAME_LIST);
+      ckDBs(new XQuery("<a/> ! root#0()"), false, NONE);
+      ckDBs(new XQuery("fn() { root#0 }"), false, NONE);
+      ckDBs(new XQuery("root#1(<a/>)"), false, NONE);
+      ckDBs(new XQuery("fn() { . }"), false, NONE);
+    } finally {
+      execute(new DropDB(NAME));
+    }
   }
 
   /** Tests locked databases in XQuery java function calls. */

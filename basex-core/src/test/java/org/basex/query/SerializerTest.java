@@ -1,11 +1,10 @@
 package org.basex.query;
 
+import static org.basex.io.serial.SerializerOptions.*;
 import static org.basex.query.QueryError.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.*;
-
-import static org.basex.io.serial.SerializerOptions.*;
 
 import org.basex.*;
 import org.basex.io.*;
@@ -70,6 +69,13 @@ public final class SerializerTest extends SandboxTest {
     query(ser + "'DIV'), 'method': 'xml' }) => contains('&#10;')", true);
     query(ser + "'DIV'), 'method': 'xhtml' }) => contains('&#10;')", true);
     query(ser + "'DIV'), 'method': 'html' }) => contains('&#10;')", false);
+  }
+
+  /** Test: cdata-section-elements, resolved with the prolog of cached queries. */
+  @Test public void cdataSectionElementsCached() {
+    final String query = "declare default element namespace 'u'; "
+        + "declare option output:cdata-section-elements 'a'; <a>x</a>";
+    for(int i = 0; i < 3; i++) query(query, "<a xmlns=\"u\"><![CDATA[x]]></a>");
   }
 
   /** Test: cdata-section-elements. */
@@ -549,6 +555,12 @@ public final class SerializerTest extends SandboxTest {
     query(option + "[ xs:float('-0')]", "[-0]");
 
     query(option + "{ 1: (), 2: 3, 4: (5, 6) }", "{1:(),2:3,4:(5,6)}");
+
+    // namespace nodes: independent of the namespaces in scope
+    final String xml = "http://www.w3.org/XML/1998/namespace";
+    query(option + "namespace xml { '" + xml + "' }", "xmlns:xml=\"" + xml + '"');
+    query(option + "namespace p { 'u' }, namespace p { 'u' }, <p:a xmlns:p='u'/>",
+        "xmlns:p=\"u\"\nxmlns:p=\"u\"\n<p:a xmlns:p=\"u\"/>");
   }
 
   /** Test: method=basex. */

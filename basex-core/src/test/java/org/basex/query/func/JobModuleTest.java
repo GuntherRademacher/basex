@@ -241,6 +241,30 @@ public final class JobModuleTest extends SandboxTest {
     assertEquals("30", seconds);
   }
 
+  /** Daily jobs keep their time of day across daylight saving changes. */
+  @Test public void evalAnchorDst() {
+    final TimeZone zone = TimeZone.getDefault();
+    TimeZone.setDefault(TimeZone.getTimeZone("Europe/Berlin"));
+    try {
+      for(final String start : new String[] { "2020-01-01T12:00:00", "2020-07-01T12:00:00" }) {
+        final String id = query(_JOB_EVAL.args("1", " ()",
+            " { 'start': '" + start + "', 'interval': 'P1D' }"));
+        final QueryJobTask task = context.jobs.tasks.get(id);
+        query(_JOB_REMOVE.args(id));
+        // the removed job is not executed anymore, but its start times are still computed
+        for(int d = 0; d < 366; d++) {
+          // the scheduled start may drift by some milliseconds
+          final LocalDateTime time = LocalDateTime.ofInstant(Instant.ofEpochMilli(task.start + 500),
+              ZoneId.systemDefault());
+          assertEquals(LocalTime.NOON, time.toLocalTime().withNano(0), time.toString());
+          task.run();
+        }
+      }
+    } finally {
+      TimeZone.setDefault(zone);
+    }
+  }
+
   /** Test method. */
   @Test public void evalCron() {
     // run every second, and check that the job is registered and repeated
@@ -280,6 +304,39 @@ public final class JobModuleTest extends SandboxTest {
     // stop query, ensure that query is not scheduled again
     query(_JOB_REMOVE.args(id));
     waitUntil(unlisted(id));
+  }
+
+  /** Queries of jobs that run once are cached when they are requested again. */
+  @Test public void cachedQuery() {
+    assumeUncached();
+    for(int r = 0; r < 3; r++) {
+      final String id = query(_JOB_EVAL.args("'cachedQuery'", " ()",
+          " { 'cache': true(), 'info': true() }"));
+      query(_JOB_WAIT.args(id));
+      final String result = _MAP_GET.args(' ' + _JOB_INFO.args(id), "result");
+      query(_MAP_GET.args(' ' + result, "cached"), r > 0);
+      query(_JOB_RESULT.args(id), "cachedQuery");
+    }
+  }
+
+  /** Repeated job: an edited module is parsed again. */
+  @Test public void evalIntervalModule() {
+    final IOFile lib = new IOFile(sandbox(), "lib.xqm"), out = new IOFile(sandbox(), "out.txt");
+    final String module = "module namespace lib = 'lib'; declare function lib:f() { '%' };";
+    write(lib, module.replace("%", "a"));
+    final String id = query(_JOB_EVAL.args("import module namespace lib = 'lib' at '"
+        + lib.path() + "'; " + _FILE_APPEND_TEXT.args(out.path(), " lib:f()"), " ()",
+        " { 'interval': 'PT1S' }"));
+    final String read = "(" + _FILE_EXISTS.args(out.path()) + " and contains("
+        + _FILE_READ_TEXT.args(out.path()) + ", '%'))";
+    try {
+      waitUntil(read.replace("%", "aa"));
+      write(lib, module.replace("%", "b"));
+      waitUntil(read.replace("%", "b"));
+    } finally {
+      query(_JOB_REMOVE.args(id));
+      waitUntil(unlisted(id));
+    }
   }
 
   /** Test method. */

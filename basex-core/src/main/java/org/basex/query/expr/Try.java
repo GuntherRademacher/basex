@@ -150,6 +150,7 @@ public final class Try extends Single {
       } catch(final QueryException ex) {
         error = ex;
       } catch(final StackOverflowError | ArraySizeException ex) {
+        qc.checkGeneric();
         // the stack has been unwound to this expression, so the catch clause has room to run
         error = limitError(ex, info);
       } finally {
@@ -226,6 +227,7 @@ public final class Try extends Single {
     } catch(final QueryException ex) {
       inlined = FnError.get(ex);
     } catch(final StackOverflowError | ArraySizeException ex) {
+      ic.cc.qc.checkGeneric();
       inlined = FnError.get(limitError(ex, info));
     }
     if(inlined != null) expr = inlined;
@@ -260,6 +262,10 @@ public final class Try extends Single {
 
   @Override
   public boolean inlineable(final InlineContext ic) {
+    // errors of the inlined expression must not be caught (including those for an absent context)
+    if(catches.length > 0 && !(ic.expr instanceof Value || ic.expr instanceof VarRef ||
+        ic.expr instanceof ContextValue && ic.cc.qc.focus.value != null ||
+        ic.expr instanceof Closure) && expr.count(ic.var) != VarUsage.NEVER) return false;
     for(final Catch ctch : catches) {
       if(!ctch.inlineable(ic)) return false;
     }

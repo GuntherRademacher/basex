@@ -62,13 +62,17 @@ abstract sealed class ForLet extends SingleClause permits For, Let {
     //   for $a allowing empty in 0 where $a return count($a)
     if(vars.length != 1 || scoring || var.declType != null || size() != 1 || !ex.uses(var))
       return false;
+    // templates: preserved variables would retain the type of the unfiltered value
+    if(this instanceof final Let let && let.deferred) return false;
 
     final InlineContext ic = new InlineContext(var, new ContextValue(info), cc);
-    if(!ic.inlineable(ex)) return false;
-    cc.info(QueryText.OPTPRED_X, ex);
-
     // reset context value (will not be accessible in predicate)
-    Expr pred = cc.get(expr, true, () -> ic.inline(ex));
+    Expr pred = cc.get(expr, true, () -> {
+      if(!ic.inlineable(ex)) return null;
+      cc.info(QueryText.OPTPRED_X, ex);
+      return ic.inline(ex);
+    });
+    if(pred == null) return false;
 
     // attach predicates to axis path or filter, or create a new filter
     // for $i in 1 where $i → for $i in 1[boolean(.)]

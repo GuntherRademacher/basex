@@ -353,6 +353,48 @@ public final class PackageAPITest extends SandboxTest {
   }
 
   /**
+   * Tests cached queries that use a JAR file.
+   * @throws Exception exception
+   */
+  @Test public void cachedJar() throws Exception {
+    assumeUncached();
+    execute(new RepoInstall(REPO + "hello.jar", null));
+    // files modified in the current clock tick are not cached
+    final long installed = System.currentTimeMillis();
+    waitUntil(() -> System.currentTimeMillis() > installed);
+    final IOFile jar = new IOFile(REPO, "org/basex/modules/Hello.jar");
+    final String query = "import module namespace h='http://basex.org/modules/hello';"
+        + "h:hello('Universe')";
+    for(int r = 0; r < 3; r++) {
+      final XQuery xq = new XQuery(query);
+      assertEquals("Hello Universe", execute(xq));
+      checkCached(xq, r > 0);
+    }
+
+    // modified jar files are detected
+    try(QueryContext qc = new QueryContext(context)) {
+      qc.parse(query, null);
+      final ModuleFiles files = new ModuleFiles(context.queryCache);
+      files.add(qc);
+      assertTrue(files.current());
+      final long ts = jar.timeStamp();
+      assertTrue(jar.file().setLastModified(ts - 2000));
+      assertFalse(files.current());
+      assertTrue(jar.file().setLastModified(ts));
+      assertTrue(files.current());
+      // added libraries are detected
+      final IOFile lib = new IOFile(jar.parent(), "lib.jar");
+      write(lib, "");
+      assertFalse(files.current());
+      assertTrue(lib.delete());
+    }
+
+    // cached queries do not keep the jar file open
+    execute(new RepoDelete("org.basex.modules.hello", null));
+    assertFalse(jar.exists(), "File was not deleted:" + jar);
+  }
+
+  /**
    * Tests installation of a package containing a jar file with packaged dependencies.
    * @throws Exception exception
    */
@@ -391,6 +433,19 @@ public final class PackageAPITest extends SandboxTest {
     execute(new RepoInstall(REPO + "testJarInJar.jar", null));
     query(query, "Hello Unit Test");
     execute(new RepoDelete("test.GreeterCaller", null));
+  }
+
+  /**
+   * Tests queries that replace or delete a JAR package before all of its classes are loaded.
+   */
+  @Test public void replaceUsedJar() {
+    final String jar = REPO + "testJarInJar.jar";
+    final String query = "import module namespace j='test.GreeterCaller'; ";
+    final String call = ", j:call('Unit Test')";
+    execute(new RepoInstall(jar, null));
+    query(query + "repo:install('" + jar + "')" + call, "Hello Unit Test");
+    query(query + "repo:delete('test.GreeterCaller')" + call, "Hello Unit Test");
+    assertFalse(isFile("test/GreeterCaller.jar"), "Package could not be deleted.");
   }
 
   /**

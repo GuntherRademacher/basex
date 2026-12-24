@@ -3,7 +3,9 @@ package org.basex.query.scope;
 import java.util.*;
 import java.util.function.*;
 
+import org.basex.core.*;
 import org.basex.core.locks.*;
+import org.basex.query.*;
 import org.basex.query.expr.*;
 import org.basex.query.func.*;
 import org.basex.query.util.*;
@@ -22,10 +24,12 @@ public final class LockVisitor extends ASTVisitor {
   private final IdentityHashMap<Scope, Object> scopes = new IdentityHashMap<>();
   /** Reference to the read and write locks. */
   private final Locks locks;
-  /** Static functions of the query. */
-  private final StaticFuncs funcs;
-  /** Updating query. */
-  private final boolean updating;
+  /** Query context. */
+  private final QueryContext qc;
+  /** Effective options of the query. */
+  private final MainOptions options;
+  /** Focus level of global variables. */
+  private int global;
   /** Focus level. */
   private int level;
   /** Nesting level of modify clauses. */
@@ -35,17 +39,15 @@ public final class LockVisitor extends ASTVisitor {
 
   /**
    * Constructor.
-   * @param locks    read and write locks
-   * @param funcs    static functions of the query
-   * @param updating updating query
-   * @param root     root flag
+   * @param locks read and write locks
+   * @param qc    query context
    */
-  public LockVisitor(final Locks locks, final StaticFuncs funcs, final boolean updating,
-      final boolean root) {
+  public LockVisitor(final Locks locks, final QueryContext qc) {
     this.locks = locks;
-    this.funcs = funcs;
-    this.updating = updating;
-    level = root ? 0 : 1;
+    this.qc = qc;
+    options = qc.lockOptions();
+    global = qc.code.ctxValue == null ? 0 : 1;
+    level = global;
   }
 
   @Override
@@ -62,8 +64,9 @@ public final class LockVisitor extends ASTVisitor {
   }
 
   @Override
-  public boolean lock(final Supplier<ArrayList<String>> list, final boolean write) {
-    for(final String lock : list.get()) lock(lock, write);
+  public boolean lock(final java.util.function.Function<MainOptions, ArrayList<String>> list,
+      final boolean write) {
+    for(final String lock : list.apply(options)) lock(lock, write);
     return true;
   }
 
@@ -74,7 +77,7 @@ public final class LockVisitor extends ASTVisitor {
 
   @Override
   public void queryLock(final Supplier<ArrayList<String>> list) {
-    final LockList ll = updating ? locks.writes : locks.reads;
+    final LockList ll = qc.updating ? locks.writes : locks.reads;
     for(final String lock : list.get()) ll.add(lock);
   }
 
@@ -106,18 +109,24 @@ public final class LockVisitor extends ASTVisitor {
 
   @Override
   public boolean staticVar(final StaticVar var) {
-    return cached(var) || visit(var, false);
+    final StaticVar sv = qc.vars.mapped(var);
+    if(cached(sv)) return true;
+    // the initializer is evaluated with the global focus
+    final int tmp = level;
+    level = global;
+    final boolean more = visit(sv, false);
+    level = tmp;
+    return more;
   }
 
   @Override
-  public boolean staticFuncCall(final StaticFuncCall call) {
-    final StaticFunc func = call.func();
+  public boolean staticFunc(final StaticFunc func) {
     return func == null || cached(func) || visit(func, true);
   }
 
   @Override
   public boolean staticFuncs() {
-    for(final StaticFunc func : funcs) {
+    for(final StaticFunc func : qc.funcs) {
       if(!cached(func) && !visit(func, true)) return false;
     }
     return true;
@@ -125,7 +134,8 @@ public final class LockVisitor extends ASTVisitor {
 
   @Override
   public boolean subScope(final Scope scope) {
-    return visit(scope, true);
+    // function references may capture the current focus
+    return visit(scope, !(scope instanceof final Closure closure && closure.focus()));
   }
 
   @Override
@@ -143,8 +153,9 @@ public final class LockVisitor extends ASTVisitor {
   public boolean transferred(final Expr expr) {
     // a function item is invoked by another query, which registers its own locks
     if(expr instanceof FuncItem) return true;
-    // only the non-local bindings of an inline function are evaluated by the calling query
+    // only the non-local bindings and the captured focus are evaluated by the calling query
     if(expr instanceof final Closure closure) {
+      if(closure.focus() && closure.has(Flag.CTX)) lock(Locking.CONTEXT, false);
       for(final Iterator<Map.Entry<Var, Expr>> iter = closure.globalBindings(); iter.hasNext();) {
         if(!iter.next().getValue().accept(this)) return false;
       }
@@ -157,7 +168,8 @@ public final class LockVisitor extends ASTVisitor {
    * Resets the focus level before the context expression is visited.
    */
   public void resetFocus() {
-    level = 0;
+    global = 0;
+    level = global;
   }
 
   /**

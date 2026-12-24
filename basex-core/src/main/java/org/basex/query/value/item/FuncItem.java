@@ -107,6 +107,13 @@ public final class FuncItem extends FItem implements Scope {
   }
 
   @Override
+  public Value copy(final CompileContext cc, final IntObjectMap<Var> vm) {
+    // templates have no function items, as their bodies may refer to declarations
+    if(cc.decls != null) throw Util.notExpected(this);
+    return this;
+  }
+
+  @Override
   public int arity() {
     return params.length;
   }
@@ -220,14 +227,6 @@ public final class FuncItem extends FItem implements Scope {
       updating = (byte) (anns.contains(Annotation.UPDATING) || expr.has(Flag.UPD) ? 2 : 1);
     }
     return updating == 2;
-  }
-
-  /**
-   * Checks if the function body is non-deterministic.
-   * @return result of check
-   */
-  public boolean ndt() {
-    return expr.has(Flag.NDT);
   }
 
   /**

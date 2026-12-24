@@ -72,10 +72,12 @@ public final class ThesIndex implements ThesSource, Closeable {
       final String ln = string(in.readToken());
       language = ln.isEmpty() ? null : Language.get(ln);
     }
-    labelOffsets = new DataAccess(meta.dbFile(DATATHS + 'l'));
-    labels = new DataAccess(meta.dbFile(DATATHS + 't'));
-    conceptOffsets = new DataAccess(meta.dbFile(DATATHS + 'o'));
-    concepts = new DataAccess(meta.dbFile(DATATHS + 'c'));
+    final DataAccess[] files = DataAccess.open(meta.dbFile(DATATHS + 'l'),
+        meta.dbFile(DATATHS + 't'), meta.dbFile(DATATHS + 'o'), meta.dbFile(DATATHS + 'c'));
+    labelOffsets = files[0];
+    labels = files[1];
+    conceptOffsets = files[2];
+    concepts = files[3];
     size = labelOffsets.read4(0);
   }
 
@@ -156,8 +158,7 @@ public final class ThesIndex implements ThesSource, Closeable {
    */
   public boolean compatible(final FTOpt opt) {
     return current && opt.cs == (casesens ? FTCase.SENSITIVE : FTCase.INSENSITIVE) &&
-        opt.is(DC) == diacritics && opt.is(ST) == stemming && opt.sd == null &&
-        Objects.equals(opt.ln, language);
+        opt.is(DC) == diacritics && opt.is(ST) == stemming && Objects.equals(opt.ln, language);
   }
 
   @Override

@@ -83,7 +83,22 @@ public abstract class StandardFunc extends Arr {
 
   @Override
   public final Expr optimize(final CompileContext cc) throws QueryException {
-    checkPerm(cc.qc);
+    try {
+      checkPerm(cc.qc);
+      return optimized(cc);
+    } catch(final CompileContext.Deferred ignore) {
+      // templates: functions that depend on the query are checked and optimized per query
+      return this;
+    }
+  }
+
+  /**
+   * Optimizes the function.
+   * @param cc compilation context
+   * @return optimized or original expression
+   * @throws QueryException query exception
+   */
+  private Expr optimized(final CompileContext cc) throws QueryException {
     simplifyArgs(cc);
     // parse constant options, check keys and constant values of others
     final Supplier<? extends Options> options = definition.options;
@@ -107,7 +122,7 @@ public abstract class StandardFunc extends Arr {
     // pre-evaluate if arguments are values and not too large
     final SeqType st = definition.seqType;
     return values(st.occ.max > 1 || st.type instanceof FType, cc) && isSimple() &&
-      !has(Flag.CNS) ? cc.preEval(this) : this;
+      !has(Flag.CNS, Flag.DYN) ? cc.preEval(this) : this;
   }
 
   /**
@@ -246,7 +261,8 @@ public abstract class StandardFunc extends Arr {
         case UPD -> hasUPD();
         case CTX -> hasCTX();
         case CNS -> hasCNS();
-        case NDT -> hasNDT() || ndtArgs();
+        case NDT -> hasNDT() || funcArgs(flag);
+        case DYN -> definition.has(flag) || funcArgs(flag);
         default -> definition.has(flag);
       }) return true;
     }
@@ -255,13 +271,18 @@ public abstract class StandardFunc extends Arr {
   }
 
   /**
-   * Checks whether function arguments may contain non-deterministic code.
+   * Checks whether the bodies of function arguments may have the specified property.
+   * @param flag flag
    * @return result of check
    */
-  private boolean ndtArgs() {
+  private boolean funcArgs(final Flag flag) {
     final int hof = hofOffsets(), al = args().length;
     for(int a = 0; a < al; a++) {
-      if((hof & 1 << a) != 0 && (!(arg(a) instanceof final FuncItem fi) || fi.ndt())) return true;
+      if((hof & 1 << a) != 0 && switch(arg(a)) {
+        case final FuncItem fi -> fi.expr.has(flag);
+        case final Closure closure -> closure.has(flag);
+        default -> true;
+      }) return true;
     }
     return false;
   }
@@ -685,7 +706,10 @@ public abstract class StandardFunc extends Arr {
    */
   protected final Path toRawPath(final String path) throws QueryException {
     try {
-      return IOUrl.isFileURL(path) ? Paths.get(new URI(path)) : Paths.get(path);
+      if(!IOUrl.isFileURL(path)) return Paths.get(path);
+      // Paths.get(URI) rejects non-ASCII characters on Unix, File(URI) rejects server names
+      final URI uri = new URI(path);
+      return uri.getRawAuthority() != null ? Paths.get(uri) : new File(uri).toPath();
     } catch(final IllegalArgumentException | URISyntaxException ex) {
       throw FILE_INVALID_PATH_X.get(info, path).cause(ex);
     }
@@ -791,8 +815,8 @@ public abstract class StandardFunc extends Arr {
     }
 
     final IOContent content = toContent(item, query, qc);
-    final String uri = toBaseUri(content.url(), options, JobOptions.BASE_URI);
-    options.set(JobOptions.BASE_URI, uri != null ? uri : string(sc().baseURI().string()));
+    final StaticContext sctx = toStaticContext(qc, content.url(), options, JobOptions.BASE_URI);
+    options.set(JobOptions.BASE_URI, string(sctx.baseURI().string()));
     final HashMap<String, Value> bindings = toBindings(args, qc);
     if(service) {
       if(!bindings.isEmpty()) throw JOBS_SERVICE.get(info);
@@ -813,8 +837,8 @@ public abstract class StandardFunc extends Arr {
       binding.setValue(binding.getValue().materialize(TransferVisitor.SHAREABLE, true, info, qc));
     }
     // services are restarted from disk: they must not depend on the options of the caller
-    return new QueryJobSpec(options, bindings, content, qc.modules.resolver,
-        uri != null ? null : "").queryOptions(service ? null : qc.optionsState());
+    return new QueryJobSpec(options, bindings, content, qc.modules.resolver, sctx.modulePath).
+        queryOptions(service ? null : qc.optionsState());
   }
 
   /**
@@ -902,23 +926,9 @@ public abstract class StandardFunc extends Arr {
   }
 
   /**
-   * Returns the base URI for the given path and the associated option.
-   * @param path custom path (can be {@code null})
-   * @param options options
-   * @param option base-uri option
-   * @return base URI, or {@code null} if it is inherited (can be {@code null})
-   */
-  private String toBaseUri(final String path, final Options options,
-      final StringOption option) {
-    final String base = options.get(option);
-    return base != null && !base.isEmpty() ? resolveUri(base) :
-      path != null && !path.isEmpty() ? path : null;
-  }
-
-  /**
    * Creates the static context of a query with its base URI and module path.
    * @param qctx query context
-   * @param path custom path (can be {@code null})
+   * @param path resolved path (can be {@code null})
    * @param options options
    * @param option base-uri option
    * @return static context
@@ -926,10 +936,16 @@ public abstract class StandardFunc extends Arr {
   protected final StaticContext toStaticContext(final QueryContext qctx, final String path,
       final Options options, final StringOption option) {
     final StaticContext sctx = new StaticContext(qctx);
-    final String uri = toBaseUri(path, options, option);
-    sctx.baseURI(uri != null ? uri : string(sc().baseURI().string()));
-    // an inherited base URI is not reported as module path
-    if(uri == null) sctx.modulePath = "";
+    final String uri = options.get(option);
+    if(uri != null && !uri.isEmpty()) {
+      sctx.baseURI(resolveUri(uri));
+    } else if(path != null && !path.isEmpty()) {
+      sctx.baseURI(path, true);
+    } else {
+      // an inherited base URI is not reported as module path
+      sctx.baseURI(string(sc().baseURI().string()), true);
+      sctx.modulePath = "";
+    }
     return sctx;
   }
 
@@ -1272,7 +1288,7 @@ public abstract class StandardFunc extends Arr {
    */
   protected final boolean dataLock(final Expr expr, final boolean backup, final boolean write,
       final ASTVisitor visitor) {
-    return visitor.lock(() -> {
+    return visitor.lock(mopts -> {
       final ArrayList<String> list = new ArrayList<>(1);
       String name = dbName(expr);
       if(name != null && backup) {
@@ -1294,7 +1310,7 @@ public abstract class StandardFunc extends Arr {
    */
   protected final boolean backupLock(final Expr expr, final boolean write,
       final ASTVisitor visitor) {
-    return visitor.lock(() -> {
+    return visitor.lock(mopts -> {
       final ArrayList<String> list = new ArrayList<>(1);
       final String name = dbName(expr), db = name == null ? null : Databases.name(name);
       list.add(db == null || db.isEmpty() ? null : Locking.backup(db));

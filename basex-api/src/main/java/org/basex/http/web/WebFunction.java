@@ -30,7 +30,7 @@ public abstract class WebFunction implements Comparable<WebFunction> {
   /** Single template pattern. */
   private static final Pattern TEMPLATE = Pattern.compile("\\s*\\{\\s*\\$(.+?)\\s*}\\s*");
 
-  /** User-defined function. */
+  /** Declaration of the user-defined function (without body). */
   public final StaticFunc function;
   /** Web module (only required if used as function template). */
   public final WebModule module;

@@ -14,6 +14,7 @@ import org.basex.query.expr.*;
 import org.basex.query.util.*;
 import org.basex.query.value.*;
 import org.basex.query.value.item.*;
+import org.basex.util.*;
 import org.basex.util.options.*;
 
 /**
@@ -53,17 +54,24 @@ public abstract class Docs extends DynamicFn {
   }
 
   @Override
+  public final boolean hasNDT() {
+    // unstable resources are opened anew by each call; dynamic options may request them
+    if(!defined(1)) return false;
+    final Options options = staticOptions();
+    return options == null || options.get(DocOptions.STABLE.name()) != Boolean.TRUE;
+  }
+
+  @Override
   protected Expr opt(final CompileContext cc) throws QueryException {
     // pre-evaluate during dynamic compilation if repeated calls will return the same nodes
-    final Options options = staticOptions();
-    if(cc.dynamicContext() && arg(0) instanceof final Value value && options != null &&
-        options.get(DocOptions.STABLE.name()) == Boolean.TRUE) {
+    if(cc.dynamicContext() && arg(0) instanceof final Value value && !hasNDT()) {
       // target is empty
       final Item item = value.atomItem(cc.qc, info);
       if(item.isEmpty()) return value(cc.qc);
       // target is a database or not a remote URL
       queryInput = queryInput(toToken(item, arg(0)));
-      if(queryInput == null || sc().withdb && queryInput.dbExists(cc.qc.context.soptions)) {
+      if(queryInput == null || cc.qc.option(MainOptions.WITHDB) &&
+          queryInput.dbExists(cc.qc.context.soptions)) {
         return value(cc.qc);
       }
       try {
@@ -77,9 +85,9 @@ public abstract class Docs extends DynamicFn {
 
   @Override
   public boolean accept(final ASTVisitor visitor) {
-    return visitor.lock(() -> {
+    return visitor.lock(mopts -> {
       final ArrayList<String> list = new ArrayList<>(1);
-      if(sc().withdb) {
+      if(mopts.get(MainOptions.WITHDB)) {
         // lock default collection (only collection functions can have 0 arguments)
         if(defined(0)) {
           // check if input argument is a static string
@@ -89,7 +97,7 @@ public abstract class Docs extends DynamicFn {
             queryInput = queryInput(uri);
             if(queryInput != null && queryInput.dbName != null) list.add(queryInput.dbName);
             // lock opened database if it will be favored
-            if(sc().defaultdb) list.add(Locking.COLLECTION);
+            if(mopts.get(MainOptions.DEFAULTDB)) list.add(Locking.COLLECTION);
           } else {
             // empty sequence: default collection; otherwise, enforce global lock
             list.add(arg(0).seqType().zero() ? Locking.COLLECTION : null);
@@ -107,9 +115,11 @@ public abstract class Docs extends DynamicFn {
    * Handles both common and main options.
    * @param options options
    * @param fragment parse fragment
+   * @param info input info (can be {@code null})
    * @throws QueryException query exception
    */
-  void check(final Options options, final boolean fragment) throws QueryException {
+  static void check(final Options options, final boolean fragment, final InputInfo info)
+      throws QueryException {
     final Predicate<String> bool = name -> options.get(name) == Boolean.TRUE;
     final boolean intparse = fragment || bool.test(CommonOptions.INTPARSE) ||
         bool.test(MainOptions.INTPARSE.name());

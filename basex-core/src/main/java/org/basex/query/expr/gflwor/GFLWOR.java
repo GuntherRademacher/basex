@@ -313,8 +313,6 @@ public final class GFLWOR extends ParseExpr {
       }
     }
 
-    // checks if clauses have side effects
-    final Checks<Clause> ndt = clause -> clause.has(Flag.NDT);
     // checks if the return expression references the variable of a clause
     final Checks<Clause> varrefs = clause -> {
       for(final Var var : clause.vars()) {
@@ -330,7 +328,7 @@ public final class GFLWOR extends ParseExpr {
       if(min == 0) {
         // zero iterations, no side effects: for $_ in () return <x/> → ()
         if(!has(Flag.NDT)) return Empty.VALUE;
-      } else if(!Checks.any(clauses, varrefs) && !Checks.any(clauses, ndt)) {
+      } else if(!Checks.any(clauses, varrefs) && Checks.all(clauses, Clause::discardable)) {
         // no referenced variables in return clause
         //   let $_ := 1 return <x/> → <x/>
         //   for $_ in 1 to 2 return 3 → replicate(3, 2)
@@ -339,7 +337,7 @@ public final class GFLWOR extends ParseExpr {
     }
 
     // for $_ in 1 to 2 return () → ()
-    return rtrn == Empty.VALUE && !Checks.any(clauses, ndt) ? rtrn : null;
+    return rtrn == Empty.VALUE && Checks.all(clauses, Clause::discardable) ? rtrn : null;
   }
 
   /**
@@ -431,7 +429,7 @@ public final class GFLWOR extends ParseExpr {
       final Clause clause = clauses.get(pos);
       if(clause instanceof final Let lt) {
         // let $_ := 1 for $i in E → for $i in E
-        if(count(lt.var, pos + 1) == VarUsage.NEVER && !lt.has(Flag.NDT)) {
+        if(count(lt.var, pos + 1) == VarUsage.NEVER && lt.discardable()) {
           cc.info(QueryText.OPTVAR_X, lt.var);
           clauses.remove(pos);
           changed = true;
@@ -513,6 +511,8 @@ public final class GFLWOR extends ParseExpr {
     for(int c = cs; --c >= 0;) {
       final Clause clause = clauses.get(c);
       if(!(clause instanceof final ForLet fl)) continue;
+      // preserve required cardinality checks of unused variables
+      if(!fl.discardable() && !fl.has(Flag.NDT) && count(fl.var, c + 1) == VarUsage.NEVER) continue;
 
       final Expr inline = fl.inlineExpr(cc);
       if(inline == null) continue;
@@ -546,12 +546,14 @@ public final class GFLWOR extends ParseExpr {
           // rewrite for/let combinations to a single for clause
           //   for $a in $seq for $b in $a → for $b in $seq
           //   for $a in $seq for $b in 1 to $a → for $b in $seq ! (1 to .)
-          // check next clause: skip let clause with sequences or positional for clause
+          // check next clause: skip let clause with sequences, positional or empty for clause
           //   for $a in (1, 2) let $i := (3, $a)
           //   for $a in $seq for $b at $pos in $a
+          //   for $a in $seq for $b allowing empty in $a
           ForLet next = (ForLet) clauses.get(c + 1);
           final boolean let = fl instanceof Let, nextLet = next instanceof Let;
-          if(let || (nextLet ? next.size() == 1 : ((For) next).pos == null)) {
+          if(let || (next instanceof final For fr ? fr.pos == null && !fr.empty :
+            next.size() == 1)) {
             final Expr expr = inline(inline, next.expr, fl, cc);
             if(expr != null) {
               next.expr = expr;
@@ -624,8 +626,8 @@ public final class GFLWOR extends ParseExpr {
     //   <_/>[for $c in (1, 2) return (., $c)]
     if((let || item) && !expr.has(Flag.CTX)) {
       final InlineContext ic = new InlineContext(fl.var, new ContextValue(info), cc);
-      if(ic.inlineable(expr)) {
-        final Expr inlined = cc.get(inline, item, () -> ic.inline(expr));
+      final Expr inlined = cc.get(inline, item, () -> ic.inlineable(expr) ? ic.inline(expr) : null);
+      if(inlined != null) {
         return let ? Pipeline.get(cc, info, inline, inlined) :
           SimpleMap.get(cc, info, inline, inlined);
       }
